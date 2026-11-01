@@ -389,12 +389,15 @@ struct Node final: Object
     Pin*     m_LastPin;
     ImVec2   m_DragStart;
 
+    bool     m_IsPositionFixed = false;
+
     ImU32    m_Color;
     ImU32    m_BorderColor;
     float    m_BorderWidth;
     float    m_Rounding;
-    ImVec2   m_TargetSize{};
     ImVec2   m_TargetBounds{};
+    bool     m_HasDragTarget = false;
+    int      m_PositionUpdateFrame = -1;
 
     ImU32    m_GroupColor;
     ImU32    m_GroupBorderColor;
@@ -435,8 +438,9 @@ struct Node final: Object
     void UpdateDrag(const ImVec2& offset) override;
     bool EndDrag() override; // return true, when changed
     ImVec2 DragStartLocation() override { return m_DragStart; }
+    void UpdatePosition();
 
-    virtual bool IsSelectable() override { return true; }
+    virtual bool IsSelectable() override { return !m_IsPositionFixed; }
 
     virtual void Draw(ImDrawList* drawList, DrawFlags flags = None) override final;
     void DrawBorder(ImDrawList* drawList, ImU32 color, float thickness = 1.0f, float offset = 0.0f);

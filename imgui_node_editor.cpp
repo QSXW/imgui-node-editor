@@ -631,16 +631,16 @@ ImLine ed::Pin::GetClosestLine(const Pin* pin) const
 //------------------------------------------------------------------------------
 bool ed::Node::AcceptDrag()
 {
+    if (m_IsPositionFixed) return false;
     m_DragStart = m_Bounds.Min;
+    m_HasDragTarget = false;
     return true;
 }
 
 void ed::Node::UpdateDrag(const ImVec2& offset)
 {
-    m_TargetSize = m_Bounds.GetSize();
     m_TargetBounds = ImFloor(m_DragStart + offset);
-    //m_Bounds.Min = ImFloor(m_DragStart + offset);
-    //m_Bounds.Max = m_Bounds.Min + size;
+    m_HasDragTarget = true;
 }
 
 bool ed::Node::EndDrag()
@@ -650,15 +650,9 @@ bool ed::Node::EndDrag()
 
 static float HermiteLerp(float a, float b, float t)
 {
-    float t2 = t * t;
-    float t3 = t2 * t;
 
-    float h00 = 2 * t3 - 3 * t2 + 1;
-    float h10 = t3 - 2 * t2 + t;    
-    float h01 = -2 * t3 + 3 * t2;   
-    float h11 = t3 - t2;            
-
-    return h00 * a + h01 * b;
+    t = ImClamp(t, 0.0f, 1.0f);
+    return ImLerp(a, b, t * t * (3.0f - 2.0f * t));
 }
 
 static ImVec2 HermiteLerp(const ImVec2 &a, const ImVec2 &b, float t)
@@ -669,23 +663,33 @@ static ImVec2 HermiteLerp(const ImVec2 &a, const ImVec2 &b, float t)
     };
 }
 
+void ed::Node::UpdatePosition()
+{
+    if (m_IsPositionFixed)
+    {
+        m_HasDragTarget = false;
+        return;
+    }
+    const int frame = ImGui::GetFrameCount();
+    if (!m_HasDragTarget || m_PositionUpdateFrame == frame) return;
+    m_PositionUpdateFrame = frame;
+    ImVec2 position = HermiteLerp(m_Bounds.Min, m_TargetBounds, ImGui::GetIO().DeltaTime * 30.0f);
+    if (ImLengthSqr(position - m_TargetBounds) <= 0.0001f)
+    {
+        position = m_TargetBounds;
+        m_HasDragTarget = false;
+
+        Editor->MakeDirty(SaveReasonFlags::Position | SaveReasonFlags::User, this);
+    }
+    const ImVec2 offset = position - m_Bounds.Min;
+    const ImVec2 size = m_Bounds.GetSize();
+    m_Bounds.Min = position;
+    m_Bounds.Max = position + size;
+    m_GroupBounds.Translate(offset);
+}
+
 void ed::Node::Draw(ImDrawList* drawList, DrawFlags flags)
 {
-    if (m_TargetBounds.x != 0 && m_TargetBounds.y != 0)
-    {
-        auto &io = ImGui::GetIO();
-        auto size = m_Bounds.GetSize();
-        m_Bounds.Min = ImLerp(m_Bounds.Min, m_TargetBounds, io.DeltaTime * 30.0f);
-        if (std::abs(m_Bounds.Min.x - m_TargetBounds.x) < 1e-6)
-        {
-            m_Bounds.Min.x = m_TargetBounds.x;
-        }
-        if (std::abs(m_Bounds.Min.y - m_TargetBounds.y) < 1e-6)
-        {
-            m_Bounds.Min.y = m_TargetBounds.y;
-        }
-        m_Bounds.Max = m_Bounds.Min + m_TargetSize;
-    }
     if (flags == Detail::Object::None)
     {
         drawList->ChannelsSetCurrent(m_Channel + c_NodeBackgroundChannel);
@@ -1754,6 +1758,8 @@ void ed::EditorContext::SetNodePosition(NodeId nodeId, const ImVec2& position)
         node->m_IsLive = false;
     }
 
+
+    node->m_HasDragTarget = false;
     if (node->m_Bounds.Min != position)
     {
         node->m_Bounds.Translate(position - node->m_Bounds.Min);
@@ -1859,6 +1865,7 @@ void ed::EditorContext::UpdateNodeState(Node* node, bool restoreState)
     node->m_GroupBounds.Min = settings->m_Location;
     node->m_GroupBounds.Max = node->m_GroupBounds.Min + settings->m_GroupSize;
     node->m_GroupBounds.Floor();
+    node->m_HasDragTarget = false;
 }
 
 void ed::EditorContext::RemoveSettings(Object* object)
@@ -5377,6 +5384,9 @@ void ed::NodeBuilder::Begin(NodeId nodeId)
 
     Editor->UpdateNodeState(m_CurrentNode);
 
+
+    m_CurrentNode->UpdatePosition();
+
     if (m_CurrentNode->m_CenterOnScreen)
     {
         auto bounds = Editor->GetViewRect();
@@ -5392,6 +5402,7 @@ void ed::NodeBuilder::Begin(NodeId nodeId)
 
                 for (auto node : groupedNodes)
                 {
+                    node->m_HasDragTarget = false;
                     node->m_Bounds.Translate(ImFloor(offset));
                     node->m_GroupBounds.Translate(ImFloor(offset));
                     Editor->MakeDirty(SaveReasonFlags::Position | SaveReasonFlags::User, node);
@@ -5399,6 +5410,7 @@ void ed::NodeBuilder::Begin(NodeId nodeId)
             }
             else
             {
+                m_CurrentNode->m_HasDragTarget = false;
                 m_CurrentNode->m_Bounds.Translate(ImFloor(offset));
                 m_CurrentNode->m_GroupBounds.Translate(ImFloor(offset));
                 Editor->MakeDirty(SaveReasonFlags::Position | SaveReasonFlags::User, m_CurrentNode);
@@ -5494,13 +5506,14 @@ void ed::NodeBuilder::End()
     ImGui::EndGroup();
 
     m_NodeRect = ImGui_GetItemRect();
-    m_NodeRect.Max.x -= 6.0f;
-    m_NodeRect.Floor();
+    if (!m_CurrentNode->m_IsPositionFixed)
+        m_NodeRect.Floor();
 
     if (m_CurrentNode->m_Bounds.GetSize() != m_NodeRect.GetSize())
     {
         m_CurrentNode->m_Bounds.Max = m_CurrentNode->m_Bounds.Min + m_NodeRect.GetSize();
-        Editor->MakeDirty(SaveReasonFlags::Size, m_CurrentNode);
+        if (!m_CurrentNode->m_IsPositionFixed)
+            Editor->MakeDirty(SaveReasonFlags::Size, m_CurrentNode);
     }
 
     if (m_IsGroup)
